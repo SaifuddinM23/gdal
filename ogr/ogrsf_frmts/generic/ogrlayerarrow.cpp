@@ -81,7 +81,7 @@ static inline bool IsFixedWidthBinary(const char *format)
     return format[0] == 'w' && format[1] == ':';
 }
 
-static inline int GetFixedWithBinary(const char *format)
+static inline int GetFixedWidthBinary(const char *format)
 {
     return atoi(format + strlen("w:"));
 }
@@ -242,7 +242,7 @@ static inline const char *GetTimestampTimezone(const char *format)
 
 inline bool TestBit(const uint8_t *pabyData, size_t nIdx)
 {
-    return (pabyData[nIdx / 8] & (1 << (nIdx % 8))) != 0;
+    return OGRArrowArrayHelper::IsBitSet(pabyData, nIdx);
 }
 
 /************************************************************************/
@@ -1115,7 +1115,7 @@ FillListArray(struct ArrowArray *psChild,
         if (IsValidField(psRawField))
         {
             const unsigned nCount = GetFromList::getCount(psRawField);
-            if (nCount > static_cast<size_t>(nMemLimit - nOffset))
+            if (nCount > static_cast<size_t>(nMemLimit / sizeof(T) - nOffset))
             {
                 if (nFeatCount == 0)
                     return 0;
@@ -1208,7 +1208,7 @@ FillListArrayBool(struct ArrowArray *psChild,
         if (IsValidField(psRawField))
         {
             const unsigned nCount = GetFromList::getCount(psRawField);
-            if (nCount > static_cast<size_t>(nMemLimit - nOffset))
+            if (nCount > static_cast<uint64_t>(nMemLimit) * 8 - nOffset)
             {
                 if (nFeatCount == 0)
                     return 0;
@@ -3965,7 +3965,7 @@ static bool CompactArray(const struct ArrowSchema *schema,
     }
     else if (IsFixedWidthBinary(format))
     {
-        const int nWidth = GetFixedWithBinary(format);
+        const int nWidth = GetFixedWidthBinary(format);
         CompactFixedWidthArray(schema, array, nWidth, iStart,
                                abyValidityFromFilters, nNewLength);
     }
@@ -4435,7 +4435,7 @@ static void AddToArray(CPLJSONArray &oArray, const struct ArrowSchema *schema,
         oArray.Add(GetBinaryAsBase64<uint64_t>(array, nIdx));
     else if (IsFixedWidthBinary(schema->format))
         oArray.Add(GetValueFixedWithBinaryAsBase64(
-            array, GetFixedWithBinary(schema->format), nIdx));
+            array, GetFixedWidthBinary(schema->format), nIdx));
     else if (IsDecimal(schema->format))
     {
         int nPrecision = 0;
@@ -4561,7 +4561,7 @@ static void AddToDict(CPLJSONObject &oDict, const std::string &osKey,
         oDict.Add(osKey, GetBinaryAsBase64<uint64_t>(array, nIdx));
     else if (IsFixedWidthBinary(schema->format))
         oDict.Add(osKey, GetValueFixedWithBinaryAsBase64(
-                             array, GetFixedWithBinary(schema->format), nIdx));
+                             array, GetFixedWidthBinary(schema->format), nIdx));
     else if (IsDecimal(schema->format))
     {
         int nPrecision = 0;
@@ -4724,7 +4724,7 @@ static bool SetFieldForOtherFormats(OGRFeature &oFeature,
     else if (IsFixedWidthBinary(format))
     {
         // Fixed width binary
-        const int nWidth = GetFixedWithBinary(format);
+        const int nWidth = GetFixedWidthBinary(format);
         oFeature.SetField(iOGRFieldIndex, nWidth,
                           static_cast<const GByte *>(array->buffers[1]) +
                               nOffsettedIndex * nWidth);
@@ -5775,7 +5775,7 @@ static bool OGRCloneArrowArray(const struct ArrowSchema *schema,
             }
             else if (IsFixedWidthBinary(format))
             {
-                nEltSize = GetFixedWithBinary(format);
+                nEltSize = GetFixedWidthBinary(format);
             }
             else if (IsDecimal(format))
             {
@@ -6667,7 +6667,7 @@ bool OGRLayer::CreateFieldFromArrowSchemaInternal(
 
     if (IsFixedWidthBinary(format))
     {
-        return AddField(OFTBinary, OFSTNone, GetFixedWithBinary(format), 0);
+        return AddField(OFTBinary, OFSTNone, GetFixedWidthBinary(format), 0);
     }
 
     if (IsList(format) || IsLargeList(format) || IsFixedSizeList(format))
@@ -6695,7 +6695,7 @@ bool OGRLayer::CreateFieldFromArrowSchemaInternal(
                                     nWidthInBytes))
             {
                 CPLError(CE_Failure, CPLE_AppDefined, "%s",
-                         (std::string("Invalid field format ") + format +
+                         (std::string("Invalid field format ") + childFormat +
                           " for field " + osFieldPrefix + fieldName)
                              .c_str());
                 return false;
@@ -6892,12 +6892,14 @@ static bool BuildOGRFieldInfo(
 {
     const char *fieldName = schema->name;
     const char *format = schema->format;
+
+    FieldInfo sInfo;
+    sInfo.osName = osFieldPrefix + fieldName;
+
     if (IsStructure(format))
     {
         if (IsArrowTimeStampWithOffsetField(schema))
         {
-            FieldInfo sInfo;
-            sInfo.osName = fieldName;
             sInfo.format = "+s";
             sInfo.eNominalFieldType = OFTDateTime;
             const std::string &osExpectedOGRFieldName =
@@ -6939,8 +6941,6 @@ static bool BuildOGRFieldInfo(
         return true;
     }
 
-    FieldInfo sInfo;
-
     if (schema->dictionary &&
         !IsKnownCodedFieldDomain(poLayer, schema->metadata))
     {
@@ -6958,7 +6958,6 @@ static bool BuildOGRFieldInfo(
         array = array->dictionary;
     }
 
-    sInfo.osName = osFieldPrefix + fieldName;
     sInfo.format = format;
     if (pszFIDName && sInfo.osName == pszFIDName)
     {
